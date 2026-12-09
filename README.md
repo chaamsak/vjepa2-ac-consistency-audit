@@ -44,10 +44,60 @@ Effect = distance between the final predicted latent and the all-zero-action rol
 
 ![Per-patch maps](figures/spatial_maps.png)
 
+## Follow-up (December 2026): why step 2 goes blind
+
+Notebook: [`02_mechanistic_probe.ipynb`](02_mechanistic_probe.ipynb) | Report: [`reports/VJEPA2-AC_step2_collapse_followup.pdf`](reports/VJEPA2-AC_step2_collapse_followup.pdf)
+
+**Result:** at rollout step 2, the released predictor ignores *all* of its conditioning and returns a near copy of its input frame.
+
+**1. Every input is ignored at step 2, not only the action.** These controls use two real frames. Reference: the step-1 effect of the same 5 cm action is 0.177.
+
+| Input changed at step 2 | Effect | % of step 1 |
+|---|---|---|
+| Its own action a1 | 0.0012 | 0.7% |
+| Previous action a0 | 0.0011 | 0.6% |
+| Robot state s1 shifted 5 cm | 0.0003 | 0.2% |
+| a1, with two identical input frames | 0.0015 | 0.9% |
+
+The block-causal attention mask is correct (frame-1 patches see the frame-1 action token). These controls rule out:
+- a masking bug
+- a momentum shortcut through the previous action
+- reading the robot state instead of the action
+- extrapolating motion visible in the frames
+
+**2. It copies.** With real frames, the step-2 prediction lies 0.052 from its input frame, against a 0.267 floor at step 1. With 5 cm commanded at every step, only position 2 stays almost still:
+
+| Position | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| Movement from previous frame | 0.376 | **0.037** | 0.170 | 0.134 | 0.112 | 0.101 |
+
+**3. It attends to the action, then discards it.** Attention from the new frame's patches to the current action token is *highest* at step 2 (0.29, against about 0.13 at steps 3 to 6). So the suppression happens downstream of attention.
+
+![Copy collapse and attention](figures/step2_copy_and_attention.png)
+
+**4. A training-free fix.** Re-rooting the rollout (feeding the imagined frame 1 back in as a fresh one-frame context) restores the step-2 action effect to **92%** of step 1. Scaling the action by 10x only reaches 12.5%.
+
+**5. Replication on 20 real DROID episodes.** These use the public DROID-100 sample. Each episode is cut at the first window where the arm moves at least 2 cm over 4 frames, with 7-D states built as in the official loader.
+
+| Metric | Mean (95% CI) | Median |
+|---|---|---|
+| Step-2 / step-1 effect, real input frames | 0.040 (0.027 to 0.054) | 0.026 |
+| Step-2 / step-1 effect, imagined rollout | 0.31 (0.19 to 0.45) | 0.15 |
+| Angle between lowest-energy and true direction | 65 deg (47 to 81) | 70 deg |
+
+**Hypothesis (untested):** `auto_steps: 2` in `configs/train/vitg16/droid-256px-8f.yaml` makes step 2 the only position trained on the model's own imagined frame. The model may have learned that copying is the safe low-loss answer there. The next step is a small retraining study with `auto_steps` set to 1, 2 and 3.
+
+**Limits:**
+- The mechanistic controls (items 1 to 4) use the single repo transition.
+- Only the core effect was replicated on 20 DROID episodes.
+- All distances are in latent space.
+
 ## Repository layout
 
 ```
-vjepa2_ac_consistency_audit.ipynb   executed notebook with all outputs
+vjepa2_ac_consistency_audit.ipynb   executed notebook with all outputs (tests 1 to 8)
+02_mechanistic_probe.ipynb          follow-up: step-2 controls, copy check, attention, fixes, DROID replication
+reports/                            follow-up report (PDF)
 results/audit_results.json          every number reported, tests 1 to 8
 figures/                            the plots from each test
 ```
